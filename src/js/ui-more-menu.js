@@ -139,6 +139,8 @@ function openDocumentMenu(anchor) {
     { section: tt('문서 작업') },
     { label: tt('새 문서…'), icon: 'square-pen', hint: tt('빈 문서 · 독립된 파일'), action: startNewDocument },
     { label: tt('사본 다운로드'), icon: 'save', hint: tt('지금 내용이 담긴 새 HTML 파일'), action: downloadCopy },
+    { label: tt('JSON 백업 내려받기'), icon: 'save', hint: tt('문서 데이터만(.json · 전체 복원용)'), action: downloadJsonBackup },
+    { label: tt('백업 복원…'), icon: 'history', hint: tt('.json · .html 전체 복원'), action: openRestoreBackup },
     S.mode === 'edit' && { label: tt('문서 나누기…'), icon: 'copy', hint: tt('페이지 일부를 새 HTML 파일로 옮기기'), action: () => void splitFlow() },
     { label: tt('내보내기…'), icon: 'upload', hint: 'Markdown · HTML · PDF', action: openExportDialog },
     { label: tt('가져오기…'), icon: 'download', hint: tt('Markdown · 노션(zip · API) · Word · Evernote · offidia 문서'), action: openImportDialog },

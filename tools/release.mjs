@@ -36,7 +36,7 @@ import { appVersion, revisionCount } from './assemble.mjs'
 import { SEMVER, verCmp, sourceOf, commitsBetween, plainNotes } from './release-notes.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const opt = { dryRun: false, notes: '', remote: '' }
+const opt = { dryRun: false, notes: '', remote: '', updateRepo: '', buildFlags: [] }
 {
   const args = process.argv.slice(2)
   for (let i = 0; i < args.length; i++) {
@@ -44,6 +44,11 @@ const opt = { dryRun: false, notes: '', remote: '' }
     if (a === '--dry-run') opt.dryRun = true
     else if (a === '--notes' && args[i + 1]) opt.notes = path.resolve(args[++i])
     else if (a === '--remote' && args[i + 1]) opt.remote = args[++i]
+    else if (a === '--optimize' || a === '--esbuild' || a === '--pack-i18n' || a === '--minify' || a === '--no-twemoji' || a === '--no-update') opt.buildFlags.push(a)
+    else if (a === '--langs' && args[i + 1]) { opt.buildFlags.push('--langs', args[++i]) }
+    else if (a.startsWith('--langs=')) { opt.buildFlags.push(a) }
+    else if (a === '--update-repo' && args[i + 1]) { opt.updateRepo = args[++i]; opt.buildFlags.push('--update-repo', opt.updateRepo) }
+    else if (a.startsWith('--update-repo=')) { opt.updateRepo = a.slice(14); opt.buildFlags.push(a) }
     else die(`모르는 옵션: ${a}`, 2)
   }
 }
@@ -70,7 +75,7 @@ const rev = revisionCount(root)
 if (rev == null) die('git 리비전 수(git rev-list --count HEAD)를 알 수 없습니다.')
 let version
 try { version = appVersion(path.join(root, 'src'), rev) } catch (e) { die(e.message) }
-const repo = (/\nconst UPDATE_REPO = '([^']+)'/.exec(fs.readFileSync(path.join(root, 'src/js/app-update.js'), 'utf8')) || [])[1] || ''
+const repo = opt.updateRepo || (/\nconst UPDATE_REPO = '([^']+)'/.exec(fs.readFileSync(path.join(root, 'src/js/app-update.js'), 'utf8')) || [])[1] || ''
 if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) die(`src/js/app-update.js 의 UPDATE_REPO('${repo}')가 "소유자/이름" 모양이 아닙니다.`)
 const tag = 'v' + version
 const VERSION_LINE = `\nconst APP_VERSION = '${version}'`
@@ -149,7 +154,7 @@ if (remoteTag) {
 // ---- 2. 빌드 ----
 if (!resume) {
   step(2, '빌드 (시작 문서가 든 배포본)')
-  run(process.execPath, [path.join(root, 'tools', 'build.mjs'), '--reset-doc', '--out', built], { quiet: false })
+  run(process.execPath, [path.join(root, 'tools', 'build.mjs'), '--reset-doc', ...opt.buildFlags, '--out', built], { quiet: false })
   const html = fs.readFileSync(built, 'utf8')
   if (!html.includes(VERSION_LINE)) die(`빌드 결과의 버전이 ${version} 이 아닙니다.`)
   if (!html.includes(`\nconst UPDATE_REPO = '${repo}'`)) die('빌드 결과에 UPDATE_REPO 줄이 없습니다.')

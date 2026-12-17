@@ -158,6 +158,54 @@ function downloadHtml(data) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
   if (!F.handle && !window.offidiaMobile) { S.savedRev = S.rev; clearDraft(); renderStatus() }
 }
+function downloadJsonBackup() {
+  if (docAssetTotal(S.doc) > DOC_LIMIT.inline) {
+    toast(tt('첨부 파일이 커서 JSON 하나로 담을 수 없습니다. 사본 다운로드(.html)를 사용하세요.'), 6000)
+    return
+  }
+  let json
+  try { json = docText(S.doc) } catch (err) {
+    if (docTooBigErr(err)) {
+      toast(tt('첨부 파일이 커서 JSON 하나로 담을 수 없습니다. 사본 다운로드(.html)를 사용하세요.'), 6000)
+      return
+    }
+    throw err
+  }
+  const name = `${fileSafe(S.doc.title)}-${new Date().toISOString().slice(0, 10)}.offidia.json`
+  const a = h('a', { href: URL.createObjectURL(new Blob([json], { type: 'application/json' })), download: name })
+  document.body.append(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+  toast(tt('JSON 백업을 내려받았습니다'))
+}
+function openRestoreBackup() {
+  const input = h('input', { type: 'file', accept: '.json,.html,.htm', hidden: true })
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0]
+    input.remove()
+    if (!file) return
+    let doc
+    try { doc = await offidiaParse(file.name, file) } catch (err) { toast(err.message || tt('문서를 읽을 수 없습니다'), 5000); return }
+    const ok = await modal({
+      title: tt('백업 복원'),
+      body: tt('현재 작업 공간의 모든 내용과 휴지통·버전 기록을 “{title}”({n}쪽) 백업으로 바꿉니다. Ctrl+Z로 되돌릴 수 있습니다.', { title: doc.title || tt('제목 없음'), n: doc.pages.length }),
+      actions: [{ label: tt('취소'), value: false }, { label: tt('복원'), value: true, danger: true }],
+    })
+    if (!ok) return
+    endRun()
+    checkpoint()
+    S.doc = doc
+    PAGE_IDX.rev = -1
+    SNAP_CACHE.dirtyAll = true
+    S.pageId = pageById(S.pageId) ? S.pageId : doc.home
+    expandAncestors(S.pageId)
+    setHash(S.pageId, true)
+    touched()
+    renderAll()
+    toast(tt('백업을 복원했습니다. Ctrl+Z로 되돌릴 수 있습니다.'), 4000)
+  })
+  document.body.append(input)
+  input.click()
+}
 
 // ---- 임시본: 파일에 쓸 수 없는 동안의 안전망 ------------------------------------------
 // 클라우드 · 서버(WebDAV)에 연결된 동안에도 남긴다: 오프라인 · 로그인 만료로 올리지 못한 채 창을 닫아도 잃지 않게(올리면 지운다).

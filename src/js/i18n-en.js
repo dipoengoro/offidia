@@ -2,6 +2,21 @@
 // 자리 정리는 node tools/i18n.mjs --sync 가 한다(원문이 처음 나오는 파일 순서로 묶는다). 값이 null 이면 아직 번역 전이라 원문이 보인다.
 // 값: 글자, 또는 복수형 { one, other }. {이름} 자리 표시는 원문과 같게 둔다.
 I18N.en = {
+  // app-update.js
+  '업데이트 자동 확인이 꺼져 있습니다.': 'Automatic update checks are disabled.',
+
+  // app-mode-save.js & ui-more-menu.js
+  '첨부 파일이 커서 JSON 하나로 담을 수 없습니다. 사본 다운로드(.html)를 사용하세요.': 'Attachments are too large for a single JSON backup. Use Download a copy (.html) instead.',
+  'JSON 백업을 내려받았습니다': 'Downloaded JSON backup',
+  '백업 복원': 'Restore backup',
+  '현재 작업 공간의 모든 내용과 휴지통·버전 기록을 “{title}”({n}쪽) 백업으로 바꿉니다. Ctrl+Z로 되돌릴 수 있습니다.': 'Replace the entire workspace, including trash and version history, with backup “{title}” ({n} pages). You can undo with Ctrl+Z.',
+  '복원': 'Restore',
+  '백업을 복원했습니다. Ctrl+Z로 되돌릴 수 있습니다.': 'Backup restored. You can undo with Ctrl+Z.',
+  'JSON 백업 내려받기': 'Backup JSON (.json)',
+  '문서 데이터만(.json · 전체 복원용)': 'Document data only (.json · full restore)',
+  '백업 복원…': 'Restore backup…',
+  '.json · .html 전체 복원': 'Full restore from .json or .html',
+
   // i18n.js
   '저장하지 않은 새 문서': 'Unsaved new document',
   '언어를 바꾸면 창을 다시 열어 이 HTML 파일의 문서로 돌아갑니다. 저장하지 않은 새 문서는 사라집니다. 먼저 Ctrl+S로 저장하세요.': 'Changing the language reopens this window with this HTML file’s document. The unsaved new document will be lost. Press Ctrl+S to save it first.',

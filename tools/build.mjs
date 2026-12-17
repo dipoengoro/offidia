@@ -54,7 +54,7 @@ import { minifyJs, minifyCss, minifyHtmlShell } from './minify.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
-const opt = { src: path.join(root, 'src'), out: path.join(root, 'offidia.html'), check: false, keepDoc: false, resetDoc: false, packI18n: false, minify: false, esbuild: false, langs: null, noTwemoji: false }
+const opt = { src: path.join(root, 'src'), out: path.join(root, 'offidia.html'), check: false, keepDoc: false, resetDoc: false, packI18n: false, minify: false, esbuild: false, langs: null, noTwemoji: false, noUpdate: false, updateRepo: '' }
 for (let i = 0; i < args.length; i++) {
   const a = args[i]
   if (a === '--check') opt.check = true
@@ -65,6 +65,12 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--esbuild') { opt.esbuild = true; opt.minify = true }
   else if (a === '--optimize') { opt.packI18n = true; opt.minify = true }
   else if (a === '--no-twemoji') opt.noTwemoji = true
+  else if (a === '--no-update') opt.noUpdate = true
+  else if (a === '--update-repo' || a.startsWith('--update-repo=')) {
+    const val = a.startsWith('--update-repo=') ? a.slice(14) : args[++i]
+    if (!/^[\w.-]+\/[\w.-]+$/.test(String(val || ''))) die(`--update-repo 값은 "소유자/이름" 모양이어야 합니다: ${val}`, 2)
+    opt.updateRepo = val
+  }
   else if (a === '--langs' || a.startsWith('--langs=')) {
     const val = a.startsWith('--langs=') ? a.slice(8) : args[++i]
     const list = String(val || '').split(',').map((s) => s.trim()).filter(Boolean)
@@ -144,8 +150,8 @@ if (!opt.noTwemoji) {
   }
 }
 
-// ---- 최적화 변환 (--pack-i18n, --langs, --no-twemoji, --minify, --esbuild) ----
-const isDefaultBuild = !opt.packI18n && !opt.minify && !opt.esbuild && !opt.langs && !opt.noTwemoji
+// ---- 최적화 변환 (--pack-i18n, --langs, --no-twemoji, --minify, --esbuild, --no-update, --update-repo) ----
+const isDefaultBuild = !opt.packI18n && !opt.minify && !opt.esbuild && !opt.langs && !opt.noTwemoji && !opt.noUpdate && !opt.updateRepo
 const LANG_NAMES = { ko: '한국어', en: 'English', zh: '简体中文', ja: '日本語' }
 
 function loadEsbuild() {
@@ -214,11 +220,25 @@ function transformParts(rawBuilt) {
     if (opt.packI18n && p.name === 'i18n.js') {
       p.text += '\n' + INFLATE_RAW_RUNTIME
     }
+    if (p.name === 'app-update.js') {
+      if (opt.updateRepo) {
+        p.text = p.text.replace(/\nconst UPDATE_REPO = '[^'\n]+'/, `\nconst UPDATE_REPO = '${opt.updateRepo}'`)
+      }
+      if (opt.noUpdate) {
+        p.text = p.text
+          .replace(/const updAutoOn = \(\) => [^\n]+/, 'const updAutoOn = () => false')
+          .replace('function updSchedule() {', 'function updSchedule() { return;')
+          .replace('function updCheck({ manual = false } = {}) {', "function updCheck({ manual = false } = {}) { return Promise.reject(updError('Disabled', tt('업데이트 자동 확인이 꺼져 있습니다.')));")
+      }
+    }
   }
 
   let jsText = jsParts.map((p) => p.text).join('')
   if (esb) {
+    const repoMatch = /\nconst UPDATE_REPO = '([^'\n]+)'/.exec(jsText)
+    const effectiveRepo = repoMatch ? repoMatch[1] : ''
     if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, '\n')
+    if (repoMatch) jsText = jsText.replace(/\nconst UPDATE_REPO = '[^'\n]+'/, '\n')
     const minJs = esb.transformSync(`(() => {\n${jsText}\n})();`, {
       loader: 'js',
       minify: true,
@@ -228,7 +248,8 @@ function transformParts(rawBuilt) {
       .replace(/<\/(script)/gi, '<\\/$1')
       .replace(/<script type="application\/offidia\+asset"/g, '<\\x73cript type="application/offidia+asset"')
     if (/<\/script/i.test(minJs)) die('esbuild 출력에 닫는 script 태그가 남아 있습니다.')
-    jsText = (rawBuilt.version != null ? `const APP_VERSION = '${rawBuilt.version}';\n` : '') + minJs
+    const hdr = (rawBuilt.version != null ? `const APP_VERSION = '${rawBuilt.version}';\n` : '') + (effectiveRepo ? `const UPDATE_REPO = '${effectiveRepo}';\n` : '')
+    jsText = hdr + minJs
     if (!jsText.endsWith('\n')) jsText += '\n'
   } else {
     if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, () => `\nconst APP_VERSION = '${rawBuilt.version}'`)
