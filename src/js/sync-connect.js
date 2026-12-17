@@ -380,7 +380,7 @@ async function saveAsNewFile() {
   return true
 }
 function disconnect(forget) {
-  clearInterval(F.poll)
+  stopPolling()
   clearTimeout(F.timer)
   const old = F.handle
   if (old && F.own && F.lastBody != null) ownBody = F.lastBody // 이 페이지 자신의 파일: 끊은 뒤 다시 이을 때 알아보게

@@ -16,7 +16,7 @@ const F = {
   // shell: 파일에서 문서를 뺀 셸(문서 블록이 비고 자산 블록이 없다) · lastBody · lastAssets: 파일에 마지막으로 있던 문서 블록의 글과 자산 블록들 · size: 그 문서의 크기
   handle: null, shell: null, stamp: null, seen: null, lastBody: null, lastAssets: null, size: 0, chain: Promise.resolve(),
   timer: 0, firstPending: 0, flushQueued: false, pollQueued: false, writing: false,
-  conflict: null, error: null, savedAt: null, poll: 0,
+  conflict: null, error: null, savedAt: null, poll: 0, observer: null, unchangedPolls: 0,
   own: false, // 이은 곳이 이 페이지 자신의 파일인가(sync-connect.js의 isOwnBlock)
   prog: null, // 지금 쓰는 저장의 진행(sync-progress.js의 saveTracker) — 상태 표시가 보낸 비율 · 남은 시간을 보인다
   load: null, // 이은 곳에서 바뀐 내용을 내려받는 진행(sync-progress.js의 loadTracker) — 상태 표시가 받은 비율 · 남은 시간을 보인다
@@ -138,6 +138,7 @@ async function writeNow() {
     }
     if (F.handle !== handle) return
     F.stamp = F.seen = stampOf(after)
+    F.unchangedPolls = 0
     F.shell = o.shell
     F.lastBody = o.body
     F.lastAssets = o.lastAssets
@@ -226,39 +227,86 @@ function applyDisk(incoming, r, file) {
   if (caret) focusEditable(caret.key, caret.offset)
   clearDraft()
 }
-function startPolling() { clearInterval(F.poll); F.poll = setInterval(pollDisk, pace().poll) }
-function pollDisk() {
-  if (!F.handle || F.pollQueued || F.flushQueued || F.writing || document.hidden) return
+let pollLastActive = Date.now()
+function bumpPollActivity() {
+  pollLastActive = Date.now()
+  if (F.unchangedPolls >= 10 && F.handle && !F.observer) { F.unchangedPolls = 0; schedulePoll() }
+}
+for (const ev of ['pointerdown', 'keydown', 'focus']) addEventListener(ev, bumpPollActivity, { passive: true })
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && F.handle) { F.unchangedPolls = 0; pollLastActive = Date.now(); pollDisk(false); schedulePoll() }
+})
+function stopPolling() {
+  clearTimeout(F.poll); clearInterval(F.poll); F.poll = 0
+  if (F.observer) { try { F.observer.disconnect() } catch {} F.observer = null }
+}
+function schedulePoll() {
+  if (!F.handle) return
+  const base = pace().poll
+  let delay
+  if (F.observer) delay = Math.max(base * 10, 10000)
+  else if (F.unchangedPolls < 10 || Date.now() - pollLastActive < 15000) delay = base
+  else delay = Math.min(base * (1 << Math.min(3, Math.floor((F.unchangedPolls - 10) / 5) + 1)), Math.max(base * 5, 10000))
+  clearTimeout(F.poll)
+  F.poll = setTimeout(() => { F.poll = 0; pollDisk(true) }, delay)
+}
+function startPolling() {
+  stopPolling()
+  F.unchangedPolls = 0
+  const hd = F.handle
+  if (hd && !hd.save && typeof FileSystemObserver === 'function') {
+    try {
+      const obs = new FileSystemObserver(() => {
+        if (F.handle === hd && !F.writing) { F.unchangedPolls = 0; pollDisk(false) }
+      })
+      Promise.resolve(obs.observe(hd)).then(() => {
+        if (F.handle === hd) { F.observer = obs; schedulePoll() }
+        else { try { obs.disconnect() } catch {} }
+      }, () => { try { obs.disconnect() } catch {} })
+    } catch {}
+  }
+  schedulePoll()
+}
+function pollDisk(fromTimer = false) {
+  if (!F.handle || F.pollQueued || F.flushQueued || F.writing || document.hidden) {
+    if (fromTimer && F.handle) schedulePoll()
+    return
+  }
   F.pollQueued = true
   diskTask(async () => {
     F.pollQueued = false
     const handle = F.handle
     if (!handle) return
-    let file
-    try { file = await handle.getFile() } catch (err) {
-      if (handle.save && err && err.name === 'NotAllowedError') { // 로그인이 풀렸거나 서버가 읽기를 막았다: 끊고 임시본으로
-        toast(handle.cloud ? tt('{service} 로그인이 만료됐거나 권한이 없습니다. 상태 표시를 눌러 다시 연결하세요.', { service: CLOUD[handle.cloud].name })
-          : tt('서버가 파일 읽기를 허락하지 않습니다. 상태 표시를 눌러 다시 연결하세요. {detail}', { detail: cloudErrMsg(err) }), 6000)
-        disconnect(false); scheduleDraft()
+    try {
+      let file
+      try { file = await handle.getFile() } catch (err) {
+        if (handle.save && err && err.name === 'NotAllowedError') { // 로그인이 풀렸거나 서버가 읽기를 막았다: 끊고 임시본으로
+          toast(handle.cloud ? tt('{service} 로그인이 만료됐거나 권한이 없습니다. 상태 표시를 눌러 다시 연결하세요.', { service: CLOUD[handle.cloud].name })
+            : tt('서버가 파일 읽기를 허락하지 않습니다. 상태 표시를 눌러 다시 연결하세요. {detail}', { detail: cloudErrMsg(err) }), 6000)
+          disconnect(false); scheduleDraft()
+          return
+        }
+        if (!F.error) {
+          F.error = err; renderStatus()
+          const error = err.message || err.name
+          toast(byKind(handle, tt('클라우드의 파일을 읽을 수 없습니다: {error}', { error }), tt('서버의 파일을 읽을 수 없습니다: {error}', { error }), tt('연결된 파일을 읽을 수 없습니다: {error}', { error })), 5000)
+        }
         return
       }
-      if (!F.error) {
-        F.error = err; renderStatus()
-        const error = err.message || err.name
-        toast(byKind(handle, tt('클라우드의 파일을 읽을 수 없습니다: {error}', { error }), tt('서버의 파일을 읽을 수 없습니다: {error}', { error }), tt('연결된 파일을 읽을 수 없습니다: {error}', { error })), 5000)
-      }
-      return
+      // 읽기가 다시 되면 감시 중에 난 오류를 걷는다(저장 안 된 변경이 있으면 쓰기가 다시 시도하며 걷는다)
+      const hadError = !!F.error
+      if (F.error && (F.error.name === 'NotFoundError' || !dirty())) F.error = null
+      if (sameStamp(F.seen, file)) { F.unchangedPolls++; if (hadError && !F.error) renderStatus(); return }
+      F.unchangedPolls = 0
+      F.seen = stampOf(file)
+      F.conflict = null
+      await diskChanged(handle, file)
+      if (!F.conflict) hideBanner()
+      renderStatus()
+      if (!F.conflict && dirty()) scheduleWrite()
+    } finally {
+      if (fromTimer && F.handle === handle) schedulePoll()
     }
-    // 읽기가 다시 되면 감시 중에 난 오류를 걷는다(저장 안 된 변경이 있으면 쓰기가 다시 시도하며 걷는다)
-    const hadError = !!F.error
-    if (F.error && (F.error.name === 'NotFoundError' || !dirty())) F.error = null
-    if (sameStamp(F.seen, file)) { if (hadError && !F.error) renderStatus(); return }
-    F.seen = stampOf(file)
-    F.conflict = null
-    await diskChanged(handle, file)
-    if (!F.conflict) hideBanner()
-    renderStatus()
-    if (!F.conflict && dirty()) scheduleWrite()
   })
 }
 function showConflict() {

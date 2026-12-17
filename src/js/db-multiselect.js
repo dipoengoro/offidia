@@ -18,7 +18,7 @@ function decorateDbBody(body, dbp, view, edit) {
       const all = h('input', { type: 'checkbox', title: tt('모두 선택'), 'aria-label': tt('모두 선택') })
       all.addEventListener('click', (e) => {
         e.stopPropagation()
-        const ids = Array.from(body.querySelectorAll('.db-tr[data-row]')).map((r) => r.dataset.row)
+        const ids = body._vAllIds || Array.from(body.querySelectorAll('.db-tr[data-row]')).map((r) => r.dataset.row)
         if (DBSEL.db !== dbp.id) { DBSEL.db = dbp.id; DBSEL.ids.clear() }
         DBSEL.lk = body.closest('.db').dataset.lk || ''
         const every = ids.length && ids.every((id) => DBSEL.ids.has(id))
@@ -30,14 +30,16 @@ function decorateDbBody(body, dbp, view, edit) {
       })
       head.prepend(h('div', { class: 'db-gut db-ck' }, all))
     }
-    for (const tr of body.querySelectorAll('.db-tr[data-row]')) {
-      const ck = h('input', { type: 'checkbox', title: tt('선택 (Shift+클릭: 범위)'), 'aria-label': tt('행 선택') })
-      ck.addEventListener('click', (e) => {
-        e.stopPropagation()
-        toggleRowSel(tr, tr.dataset.row, e.shiftKey)
-        animateRowCheck(ck)
-      })
-      tr.prepend(h('div', { class: 'db-gut db-ck' }, ck))
+    if (body.dataset.delegated !== '1') {
+      for (const tr of body.querySelectorAll('.db-tr[data-row]')) {
+        const ck = h('input', { type: 'checkbox', title: tt('선택 (Shift+클릭: 범위)'), 'aria-label': tt('행 선택') })
+        ck.addEventListener('click', (e) => {
+          e.stopPropagation()
+          toggleRowSel(tr, tr.dataset.row, e.shiftKey)
+          animateRowCheck(ck)
+        })
+        tr.prepend(h('div', { class: 'db-gut db-ck' }, ck))
+      }
     }
     for (const tr of body.querySelectorAll('.db-tr.db-calc')) tr.prepend(h('div', { class: 'db-gut db-ck' })) // 계산 줄도 같은 칸 수로
   }
@@ -55,7 +57,14 @@ function paintRowSel(body, dbId) {
     if (el.classList.contains('db-tr')) { total++; if (on) n++; const ck = el.querySelector(':scope > .db-ck input'); if (ck) ck.checked = on }
   }
   const all = body.querySelector('.db-thead .db-ck input')
-  if (all) { all.checked = total > 0 && n === total; all.indeterminate = n > 0 && n < total }
+  if (all) {
+    if (body._vAllIds) {
+      total = body._vAllIds.length
+      n = mine ? body._vAllIds.reduce((acc, id) => acc + (DBSEL.ids.has(id) ? 1 : 0), 0) : 0
+    }
+    all.checked = total > 0 && n === total
+    all.indeterminate = n > 0 && n < total
+  }
   body.classList.toggle('has-sel', mine && DBSEL.ids.size > 0)
 }
 function paintAllRowSel() {
