@@ -228,7 +228,7 @@ function transformParts(rawBuilt) {
       .replace(/<\/(script)/gi, '<\\/$1')
       .replace(/<script type="application\/offidia\+asset"/g, '<\\x73cript type="application/offidia+asset"')
     if (/<\/script/i.test(minJs)) die('esbuild 출력에 닫는 script 태그가 남아 있습니다.')
-    jsText = (rawBuilt.version != null ? `const APP_VERSION = '${rawBuilt.version}'\n` : '') + minJs
+    jsText = (rawBuilt.version != null ? `const APP_VERSION = '${rawBuilt.version}';\n` : '') + minJs
     if (!jsText.endsWith('\n')) jsText += '\n'
   } else {
     if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, () => `\nconst APP_VERSION = '${rawBuilt.version}'`)
