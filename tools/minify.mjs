@@ -275,6 +275,13 @@ export function minifyCss(code) {
 }
 
 export function minifyHtmlShell(shell) {
-  // Strip only the large documentation HTML comment in <head>, keeping build markers and metadata intact.
-  return shell.replace(/<!--\s*\n[\s\S]*?-->\n?/g, '')
+  // Strip all HTML comments except <!--@build:...-->, and collapse blank lines between tags
+  // while preserving <script>\n and build marker newlines required by tools/build.mjs.
+  return shell
+    .replace(/<!--(?!@build:)[\s\S]*?-->\n?/g, '')
+    .replace(/>\n+</g, (m, offset, str) => {
+      if (str.slice(Math.max(0, offset - 7), offset + 1) === '<script>') return '>\n<'
+      return '><'
+    })
+    .replace(/\n{2,}/g, '\n')
 }
