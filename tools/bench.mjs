@@ -229,17 +229,43 @@ async function main() {
       })()`)
     })
 
-    // 3. Undo checkpoint: 30 checkpoint() calls + total S.undo pages char length
+    // 3. Undo checkpoint: 30 checkpoint() calls + unique retained chars, plus 30 single-page edit checkpoints
     const undoRes = await page.evaluate(() => {
       return window.__ev(`(() => {
+        const countUniqueChars = (stack) => {
+          const seen = new Set();
+          let chars = 0;
+          for (const s of stack) {
+            if (s.pageList) {
+              for (const ps of s.pageList) {
+                if (!seen.has(ps)) { seen.add(ps); chars += ps.length; }
+              }
+            } else if (s.pages) {
+              chars += s.pages.length;
+            }
+          }
+          return chars;
+        };
         S.undo.length = 0;
         const t0 = performance.now();
         for (let i = 0; i < 30; i++) checkpoint();
         const elapsed = performance.now() - t0;
-        const chars = S.undo.reduce((n, s) => n + (s.pages ? s.pages.length : 0), 0);
+        const chars = countUniqueChars(S.undo);
         S.undo.length = 0;
         S.redo.length = 0;
-        return { elapsed, chars };
+
+        const t1 = performance.now();
+        for (let i = 0; i < 30; i++) {
+          const pg = S.doc.pages[i];
+          pg.blocks[0].html += '!';
+          if (typeof SNAP_CACHE !== 'undefined') touched(pg, true); else touched(pg);
+          checkpoint();
+        }
+        const editElapsed = performance.now() - t1;
+        const editChars = countUniqueChars(S.undo);
+        S.undo.length = 0;
+        S.redo.length = 0;
+        return { elapsed, chars, editElapsed, editChars };
       })()`)
     })
 
@@ -299,7 +325,9 @@ async function main() {
       coldBootMs: round(median(bootTimes)),
       lookups1200Ms: round(median(lookupMs)),
       undo30CheckpointsMs: round(undoRes.elapsed),
-      undo30Chars: undoRes.chars,
+      undo30UniqueChars: undoRes.chars,
+      undo30EditCheckpointsMs: round(undoRes.editElapsed),
+      undo30EditUniqueChars: undoRes.editChars,
       docTextMs: round(median(docTextTimes)),
       search5InputsMs: round(median(searchTimes)),
       db500RenderMs: round(median(dbTimes)),
@@ -314,7 +342,8 @@ async function main() {
       console.log(`Bundle deflate-9 size : ${result.bundleDeflate9Bytes.toLocaleString()} bytes (${(result.bundleDeflate9Bytes / 1e6).toFixed(2)} MB)`)
       console.log(`Cold boot (med/3)     : ${result.coldBootMs} ms`)
       console.log(`Lookups 1000+200 (m/5): ${result.lookups1200Ms} ms`)
-      console.log(`Undo 30 checkpoints   : ${result.undo30CheckpointsMs} ms (${result.undo30Chars.toLocaleString()} chars)`)
+      console.log(`Undo 30 checkpoints   : ${result.undo30CheckpointsMs} ms (${result.undo30UniqueChars.toLocaleString()} unique chars)`)
+      console.log(`Undo 30 edit ckpts    : ${result.undo30EditCheckpointsMs} ms (${result.undo30EditUniqueChars.toLocaleString()} unique chars)`)
       console.log(`docText() (med/10)    : ${result.docTextMs} ms`)
       console.log(`Search 5 keys (med/3) : ${result.search5InputsMs} ms`)
       console.log(`DB 500-row render(m/5): ${result.db500RenderMs} ms`)

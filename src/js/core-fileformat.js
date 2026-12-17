@@ -157,10 +157,10 @@ async function scanDocBlob(blob, want) {
 function docOut(shell, doc) {
   const sh = retitle(splitDocHtml(shell).shell, doc.title), l = locateDocBlock(sh)
   if (!l) throw new Error(tt('#{id} 블록을 찾을 수 없습니다', { id: DOC_BLOCK_ID }))
-  const d = syncStripped(doc), keys = docAssetKeys(d)
+  const d = syncStripped(doc), prebuilt = docBodyLines(d, true), keys = prebuilt.keys
   let total = 0
   for (const k of keys) total += d.assets[k].length
-  const big = total > DOC_LIMIT.inline, body = docTextOf(d, big ? [] : keys), lastAssets = {}
+  const big = total > DOC_LIMIT.inline, body = docTextOf(d, big ? [] : keys, prebuilt), lastAssets = {}
   if (big) for (const k of keys) lastAssets[k] = d.assets[k]
   return { big, shell: sh, pre: sh.slice(0, l.start), post: sh.slice(l.end + SCRIPT_CLOSE.length), body, keys: big ? keys : [], assets: d.assets, lastAssets, size: body.length + (big ? total : 0) }
 }
@@ -206,33 +206,67 @@ const outBytes = (data) => (typeof data === 'string' ? new TextEncoder().encode(
 const DOC_LIMIT = { max: (() => { const m = (performance.memory && performance.memory.jsHeapSizeLimit) || 0; return m ? Math.min(2e9, Math.max(5e8, Math.floor(m / 2))) : 1e9 })(),
   part: 0.8, warn: 0.85, inline: 64e6 }
 /** 문서 JSON 텍스트. 페이지 하나가 한 덩어리, 블록 하나가 한 줄 — 사람과 AI가 읽고 diff하기 쉽게. noAssets: 자산은 빼고(자산 블록에 담을 때 · 견줄 때) */
-function docText(doc, noAssets) {
-  const d = syncStripped(doc) // 동기화 블록의 내용은 원본 한 곳에만 쓴다
-  return docTextOf(d, noAssets ? [] : docAssetKeys(d))
-}
-/** 문서 JSON 텍스트(동기화 블록을 걷어 낸 문서 d, 담을 자산 keys) */
-function docTextOf(d, keys) {
+function docBodyLines(d, scanAssets) {
   const { format: _f, version, pages, assets, ...rest } = d
   const head = { format: FORMAT, version: version || 1, ...rest }
   const L = ['{']
-  for (const [k, v] of Object.entries(head)) if (v !== undefined && !X_KEYS.includes(k)) L.push(`  ${JSON.stringify(k)}: ${JSON.stringify(v)},`)
+  const assetScanLines = []
+  for (const [k, v] of Object.entries(head)) if (v !== undefined && !X_KEYS.includes(k)) {
+    const line = `  ${JSON.stringify(k)}: ${JSON.stringify(v)},`
+    L.push(line)
+    if (k === 'emojis' || k === 'icon' || k === 'people') assetScanLines.push(line)
+  }
   L.push('  "pages": [')
+  const pagesStart = L.length
   pages.forEach((p, i) => {
     const { blocks, ...meta } = p
     L.push('    ' + JSON.stringify(meta).slice(0, -1) + ', "blocks": [')
     blocks.forEach((b, j) => L.push('      ' + JSON.stringify(b) + (j < blocks.length - 1 ? ',' : '')))
     L.push('    ]}' + (i < pages.length - 1 ? ',' : ''))
   })
-  L.push('  ]' + (keys.length ? ',' : ''))
+  const pagesEnd = L.length
+  L.push('  ]')
+  const extrasL = ['']
+  docTextExtras(extrasL, d)
+  let keys = []
+  if (scanAssets && assets) {
+    const allKeys = Object.keys(assets)
+    if (allKeys.length) {
+      const used = new Set()
+      const re = /"asset:([^"\\]+)"/g
+      const scan = (s) => { let m; re.lastIndex = 0; while ((m = re.exec(s))) used.add(m[1]) }
+      for (let i = pagesStart; i < pagesEnd; i++) scan(L[i])
+      for (const s of assetScanLines) scan(s)
+      for (let i = 1; i < extrasL.length; i++) scan(extrasL[i])
+      keys = allKeys.filter((k) => used.has(k))
+    }
+  }
+  return { L, pagesEnd, extrasL, keys }
+}
+function finishDocLines(L, pagesEnd, extrasL, assets, keys) {
   if (keys.length) {
+    L[pagesEnd] = '  ],'
     L.push('  "assets": {')
     keys.forEach((k, i) => L.push(`    ${JSON.stringify(k)}: ${JSON.stringify(assets[k])}` + (i < keys.length - 1 ? ',' : '')))
     L.push('  }')
   }
-  docTextExtras(L, d) // 휴지통 · 템플릿 · 버전 기록
+  if (extrasL.length > 1) {
+    L[L.length - 1] += ','
+    for (let i = 1; i < extrasL.length; i++) L.push(extrasL[i])
+  }
   L.push('}')
   // "<" 이스케이프: 문서 블록 안에 닫는 script 태그가 절대 생길 수 없다.
   return L.join('\n').replace(/</g, '\\u003c')
+}
+function docText(doc, noAssets) {
+  const d = syncStripped(doc) // 동기화 블록의 내용은 원본 한 곳에만 쓴다
+  const { L, pagesEnd, extrasL, keys } = docBodyLines(d, !noAssets)
+  return finishDocLines(L, pagesEnd, extrasL, d.assets, noAssets ? [] : keys)
+}
+/** 문서 JSON 텍스트(동기화 블록을 걷어 낸 문서 d, 담을 자산 keys) */
+function docTextOf(d, keys, prebuilt) {
+  const { L, pagesEnd, extrasL } = prebuilt || docBodyLines(d, false)
+  return finishDocLines(L, pagesEnd, extrasL, d.assets, keys)
 }
 function usedAssets(doc) {
   const used = new Set()
@@ -245,7 +279,12 @@ function usedAssets(doc) {
   return used
 }
 /** 저장할 자산의 키(쓰는 것만, 문서에 든 차례) */
-function docAssetKeys(doc) { const used = usedAssets(doc); return Object.keys(doc.assets || {}).filter((k) => used.has(k)) }
+function docAssetKeys(doc) {
+  const all = Object.keys(doc.assets || {})
+  if (!all.length) return []
+  const used = usedAssets(doc)
+  return all.filter((k) => used.has(k))
+}
 /** 저장할 자산의 글자 수 합 */
 function docAssetTotal(doc) { let n = 0; for (const k of docAssetKeys(doc)) n += doc.assets[k].length; return n }
 /** 저장하면 같은 문서인가: 문서 JSON의 글과 쓰는 자산. 큰 자산을 글 하나로 합치지 않고 하나씩 견준다(자산의 차례는 보지 않는다) */

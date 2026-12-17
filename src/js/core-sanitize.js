@@ -70,9 +70,13 @@ function sanitizeInline(html) {
   const out = root.innerHTML
   return out === '<br>' ? '' : out
 }
+let htmlTextEl = null
 function htmlToText(html) {
-  const d = INERT.createElement('div')
-  d.innerHTML = str(html).replace(/<br\s*\/?>/gi, '\n')
+  const s = str(html)
+  if (!s) return ''
+  if (s.indexOf('<') < 0 && s.indexOf('&') < 0) return s
+  const d = htmlTextEl || (htmlTextEl = INERT.createElement('div'))
+  d.innerHTML = s.indexOf('<') >= 0 ? s.replace(/<br\s*\/?>/gi, '\n') : s
   return d.textContent || ''
 }
 

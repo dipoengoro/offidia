@@ -30,6 +30,7 @@ function tagMatcher(cond, known) {
   const hit = (p) => pageTags(p).some((t) => (exact ? tagWithin(t, k) : t.toLowerCase().startsWith(k)))
   return cond.not ? (p) => !hit(p) : hit
 }
+const SEARCH_CACHE = { doc: null, rev: -1, tplKey: '', entries: null }
 function openSearch(init = '') {
   if ($('.modal-back')) return
   closeMenu(); closePop(); hideFmt()
@@ -38,13 +39,28 @@ function openSearch(init = '') {
   const tagsAll = docTags()
   const results = h('div', { class: 'results' })
   const bar = h('div', { class: 'sf' })
-  const tplEd = tplEditIds()
-  const index = S.doc.pages.filter((p) => !p.tpl && !tplEd.has(p.id)).map((p) => ({ p, title: (p.title || '').toLowerCase(), blocks: null })) // 행 템플릿은 찾지 않는다
+  const tplEd = tplEditIds(), tplKey = tplEd.size ? [...tplEd].sort().join('\0') : ''
+  let index
+  if (SEARCH_CACHE.doc === S.doc && SEARCH_CACHE.rev === S.rev && SEARCH_CACHE.tplKey === tplKey && SEARCH_CACHE.entries) {
+    index = SEARCH_CACHE.entries
+  } else {
+    index = S.doc.pages.filter((p) => !p.tpl && !tplEd.has(p.id)).map((p) => ({ p, title: (p.title || '').toLowerCase(), blocks: null, allLow: null })) // 행 템플릿은 찾지 않는다
+    SEARCH_CACHE.doc = S.doc; SEARCH_CACHE.rev = S.rev; SEARCH_CACHE.tplKey = tplKey; SEARCH_CACHE.entries = index
+  }
   // 댓글도 찾는다: 블록 댓글은 그 블록으로, 페이지 토론은 페이지로 간다
   const commentsOf = (p) => (Array.isArray(p.comments) ? p.comments.map((t) => ({ id: t.block && blockById(t.block, p) ? t.block : null, text: cmSearchText({ comments: [t] }).trim() })).map((c) => ({ id: c.id, text: c.text && '💬 ' + c.text })) : [])
   const propsOf = (p) => (isRowPage(p) ? [{ id: null, text: rowSearchText(p).trim() }] : []) // 행의 속성 값(관계형·파일·수식 결과 포함)
   const tagsOf = (p) => (pageTags(p).length ? [{ id: null, text: pageTags(p).map((t) => '#' + t).join(' ') }] : []) // 태그 이름도 낱말로 찾는다
-  const blocksOf = (it) => it.blocks || (it.blocks = [...it.p.blocks.map((b) => ({ id: b.id, text: blockPlain(b) })), ...commentsOf(it.p), ...propsOf(it.p), ...tagsOf(it.p)].filter((b) => b.text.trim()))
+  const blocksOf = (it) => {
+    if (!it.blocks) {
+      const arr = [...it.p.blocks.map((b) => ({ id: b.id, text: blockPlain(b) })), ...commentsOf(it.p), ...propsOf(it.p), ...tagsOf(it.p)]
+        .filter((b) => b.text.trim())
+        .map((b) => ({ id: b.id, text: b.text, low: b.text.toLowerCase() }))
+      it.blocks = arr
+      it.allLow = arr.map((b) => b.low).join('\n')
+    }
+    return it.blocks
+  }
   const recent = recentIds()
   const stamp = (p, field) => Date.parse(field === 'created' ? p.created : p.updated || p.created) || 0
   let list = [], rows = [], active = 0
@@ -173,7 +189,7 @@ function openSearch(init = '') {
     const tagOk = toks.tags.map((t) => tagMatcher(t, tagsAll.keys()))
     if (st.scope === 'page') {
       const it = index.find((x) => x.p.id === S.pageId)
-      const hits = !it || !terms.length ? [] : blocksOf(it).filter((b) => { const low = b.text.toLowerCase(); return terms.every((t) => low.includes(t)) })
+      const hits = !it || !terms.length ? [] : blocksOf(it).filter((b) => terms.every((t) => b.low.includes(t)))
         .map((b) => ({ p: it.p, block: b.id, text: b.text }))
       return { terms, hits, inPage: true }
     }
@@ -190,11 +206,10 @@ function openSearch(init = '') {
         let body = null
         if (st.scope === 'all') {
           const bl = blocksOf(it)
-          // 낱말이 모두 한 블록에 있으면 그 블록, 아니면 처음으로 하나라도 나온 블록을 보여 준다
-          body = bl.find((b) => { const low = b.text.toLowerCase(); return terms.every((t) => low.includes(t)) }) || bl.find((b) => { const low = b.text.toLowerCase(); return terms.some((t) => low.includes(t)) }) || null
-          if (inTitle < terms.length) {
-            const all = bl.map((b) => b.text.toLowerCase()).join('\n')
-            if (!terms.every((t) => it.title.includes(t) || all.includes(t))) continue
+          if (inTitle < terms.length && !terms.every((t) => it.title.includes(t) || it.allLow.includes(t))) continue
+          if (terms.some((t) => it.allLow.includes(t))) {
+            // 낱말이 모두 한 블록에 있으면 그 블록, 아니면 처음으로 하나라도 나온 블록을 보여 준다
+            body = bl.find((b) => terms.every((t) => b.low.includes(t))) || bl.find((b) => terms.some((t) => b.low.includes(t))) || null
           }
         } else if (inTitle < terms.length) continue
         hit.score = (it.title === q ? 100 : it.title.startsWith(q) ? 70 : it.title.includes(q) ? 50 : inTitle === terms.length ? 40 : inTitle * 5) + (body ? 10 : 0)
