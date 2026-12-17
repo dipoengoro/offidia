@@ -41,6 +41,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import zlib from 'node:zlib'
@@ -53,7 +54,7 @@ import { minifyJs, minifyCss, minifyHtmlShell } from './minify.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
-const opt = { src: path.join(root, 'src'), out: path.join(root, 'offidia.html'), check: false, keepDoc: false, resetDoc: false, packI18n: false, minify: false, langs: null, noTwemoji: false }
+const opt = { src: path.join(root, 'src'), out: path.join(root, 'offidia.html'), check: false, keepDoc: false, resetDoc: false, packI18n: false, minify: false, esbuild: false, langs: null, noTwemoji: false }
 for (let i = 0; i < args.length; i++) {
   const a = args[i]
   if (a === '--check') opt.check = true
@@ -61,6 +62,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--reset-doc') opt.resetDoc = true
   else if (a === '--pack-i18n') opt.packI18n = true
   else if (a === '--minify') opt.minify = true
+  else if (a === '--esbuild') { opt.esbuild = true; opt.minify = true }
   else if (a === '--optimize') { opt.packI18n = true; opt.minify = true }
   else if (a === '--no-twemoji') opt.noTwemoji = true
   else if (a === '--langs' || a.startsWith('--langs=')) {
@@ -142,21 +144,37 @@ if (!opt.noTwemoji) {
   }
 }
 
-// ---- 최적화 변환 (--pack-i18n, --langs, --no-twemoji, --minify) ----
-const isDefaultBuild = !opt.packI18n && !opt.minify && !opt.langs && !opt.noTwemoji
+// ---- 최적화 변환 (--pack-i18n, --langs, --no-twemoji, --minify, --esbuild) ----
+const isDefaultBuild = !opt.packI18n && !opt.minify && !opt.esbuild && !opt.langs && !opt.noTwemoji
 const LANG_NAMES = { ko: '한국어', en: 'English', zh: '简体中文', ja: '日本語' }
+
+function loadEsbuild() {
+  const req = createRequire(import.meta.url)
+  const tries = [process.env.OFFIDIA_ESBUILD, 'esbuild', path.join(os.homedir(), 'offidia-pw', 'node_modules', 'esbuild')].filter(Boolean)
+  for (const t of tries) { try { const m = req(t); if (m && m.transformSync) return m } catch {} }
+  die('esbuild를 찾지 못했습니다. 저장소 밖에 설치하세요: npm --prefix ~/offidia-pw install esbuild (또는 OFFIDIA_ESBUILD 경로 지정)')
+}
 
 function transformParts(rawBuilt) {
   if (isDefaultBuild) return rawBuilt
+  const esb = opt.esbuild ? loadEsbuild() : null
   let shell = opt.minify ? minifyHtmlShell(rawBuilt.shell) : rawBuilt.shell
   let cssText = rawBuilt.css.map((p) => p.text).join('')
-  if (opt.minify) cssText = minifyCss(cssText)
+  if (esb) {
+    cssText = esb.transformSync(cssText, { loader: 'css', minify: true, target: ['chrome100', 'safari15', 'firefox100'] }).code
+    if (!cssText.endsWith('\n')) cssText += '\n'
+  } else if (opt.minify) {
+    cssText = minifyCss(cssText)
+  }
 
   const jsParts = rawBuilt.js.map((p) => ({ ...p }))
   for (const p of jsParts) {
     if (opt.noTwemoji && p.name === 'twemoji-data.js') {
       p.text = "const EMOJI_KEYS = ''\nconst EMOJI_PACK = ''\n"
       continue
+    }
+    if (esb && (p.name === 'twemoji-data.js' || p.name === 'icon-pack-data.js')) {
+      p.text = p.text.replace(/(const (?:EMOJI_PACK|PAGE_ICON_PACK) = `)([\s\S]*?)(`)/g, (_, a, b, c) => a + b.replace(/\s+/g, '') + c)
     }
     if (opt.langs && p.name === 'i18n.js') {
       const entries = [...opt.langs].map((k) => `${k}: '${LANG_NAMES[k]}'`).join(', ')
@@ -199,9 +217,24 @@ function transformParts(rawBuilt) {
   }
 
   let jsText = jsParts.map((p) => p.text).join('')
-  if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, () => `\nconst APP_VERSION = '${rawBuilt.version}'`)
-  if (opt.minify) {
-    jsText = minifyJs(jsText)
+  if (esb) {
+    if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, '\n')
+    const minJs = esb.transformSync(`(() => {\n${jsText}\n})();`, {
+      loader: 'js',
+      minify: true,
+      target: 'es2022',
+      legalComments: 'none',
+    }).code
+      .replace(/<\/(script)/gi, '<\\/$1')
+      .replace(/<script type="application\/offidia\+asset"/g, '<\\x73cript type="application/offidia+asset"')
+    if (/<\/script/i.test(minJs)) die('esbuild 출력에 닫는 script 태그가 남아 있습니다.')
+    jsText = (rawBuilt.version != null ? `const APP_VERSION = '${rawBuilt.version}'\n` : '') + minJs
+    if (!jsText.endsWith('\n')) jsText += '\n'
+  } else {
+    if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, () => `\nconst APP_VERSION = '${rawBuilt.version}'`)
+    if (opt.minify) {
+      jsText = minifyJs(jsText)
+    }
   }
   const fill = { doc: rawBuilt.doc, css: cssText, js: jsText }
   let html = '', at = 0
