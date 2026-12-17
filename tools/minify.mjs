@@ -276,11 +276,13 @@ export function minifyCss(code) {
 
 export function minifyHtmlShell(shell) {
   // Strip all HTML comments except <!--@build:...-->, and collapse blank lines between tags
-  // while preserving <script>\n and build marker newlines required by tools/build.mjs.
+  // while preserving <script>\n, <style>\n, DOC_OPEN, and build marker newlines.
   return shell
     .replace(/<!--(?!@build:)[\s\S]*?-->\n?/g, '')
     .replace(/>\n+</g, (m, offset, str) => {
-      if (str.slice(Math.max(0, offset - 7), offset + 1) === '<script>') return '>\n<'
+      if (str.startsWith('<!--@build:', offset + 2)) return '>\n<'
+      const head = str.slice(Math.max(0, offset - 50), offset + 1)
+      if (head.endsWith('-->') || head.endsWith('<script>') || head.endsWith('<style>') || head.endsWith('id="offidia-doc">')) return '>\n<'
       return '><'
     })
     .replace(/\n{2,}/g, '\n')
