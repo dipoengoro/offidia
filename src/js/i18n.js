@@ -120,9 +120,10 @@ const demoPrint = (text) => text.length + ':' + cyrb53(text).toString(36)
 /** 파싱한 문서(JSON 값)를 지금 언어의 데모로 바꾼다. text가 그 사전이 만들어진 시작 문서가 아니면 doc을 그대로 돌려준다. */
 function demoLocalize(text, doc) {
   const L = DEMO_I18N[UI_LANG]
-  if (!L || !L.t || !isObj(doc) || typeof text !== 'string') return doc
+  if (!L || !isObj(doc) || typeof text !== 'string') return doc
   text = text.trim()
   if (!String(L.src).startsWith(text.length + ':') || demoPrint(text) !== L.src) return doc
+  if (!L.t) return doc
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) && typeof o[k] === 'string' && o[k] !== ''
   const tr = (s, id) => (id != null && own(L.t, id + '::' + s) ? L.t[id + '::' + s] : own(L.t, s) ? L.t[s] : s)
   const walk = (v, id) => {

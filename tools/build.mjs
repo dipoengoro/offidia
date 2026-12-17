@@ -42,19 +42,34 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import zlib from 'node:zlib'
 import { MARK, VERSION_RE, DOC_OPEN, DOC_CLOSE, assemble, appVersion, revisionCount } from './assemble.mjs'
 import { missingIcons } from './icons.mjs'
 import { missingEmoji } from './twemoji.mjs'
 import { i18nReport } from './i18n.mjs'
+import { inflateRaw, INFLATE_RAW_RUNTIME } from './inflate-raw.mjs'
+import { minifyJs, minifyCss, minifyHtmlShell } from './minify.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
-const opt = { src: path.join(root, 'src'), out: path.join(root, 'offidia.html'), check: false, keepDoc: false, resetDoc: false }
+const opt = { src: path.join(root, 'src'), out: path.join(root, 'offidia.html'), check: false, keepDoc: false, resetDoc: false, packI18n: false, minify: false, langs: null, noTwemoji: false }
 for (let i = 0; i < args.length; i++) {
   const a = args[i]
   if (a === '--check') opt.check = true
   else if (a === '--keep-doc') opt.keepDoc = true
   else if (a === '--reset-doc') opt.resetDoc = true
+  else if (a === '--pack-i18n') opt.packI18n = true
+  else if (a === '--minify') opt.minify = true
+  else if (a === '--optimize') { opt.packI18n = true; opt.minify = true }
+  else if (a === '--no-twemoji') opt.noTwemoji = true
+  else if (a === '--langs' || a.startsWith('--langs=')) {
+    const val = a.startsWith('--langs=') ? a.slice(8) : args[++i]
+    const list = String(val || '').split(',').map((s) => s.trim()).filter(Boolean)
+    const valid = new Set(['ko', 'en', 'zh', 'ja'])
+    if (!list.length || list.some((l) => !valid.has(l))) die(`--langs 값은 ko,en,zh,ja 중 쉼표로 구분해 적으세요: ${val}`, 2)
+    opt.langs = new Set(list)
+  }
   else if (a === '--out') opt.out = path.resolve(args[++i])
   else if (a === '--src') opt.src = path.resolve(args[++i])
   else die(`모르는 옵션: ${a}`, 2)
@@ -104,7 +119,7 @@ for (const [name, where] of decl) if (where.length > 1) errors.push(`최상위 �
 // 아이콘: 소스가 부르는 이름이 icons-data.js 에 다 있어야 한다(없으면 빈 아이콘이 된다). 더하려면 node tools/icons.mjs <icons.json>
 for (const [name, where] of missingIcons(path.join(opt.src, 'js'))) errors.push(`icons-data.js 에 없는 아이콘: ${name} (${where.join(', ')}) — node tools/icons.mjs 로 다시 만드세요`)
 // 이모지 그림: 소스에 적힌 이모지가 twemoji-data.js 에 없으면 글꼴로 그려진다(멈추지는 않는다). 더하려면 node tools/twemoji.mjs <svg 폴더>
-{
+if (!opt.noTwemoji) {
   const miss = missingEmoji(opt.src)
   if (miss.length) console.warn(`알림: twemoji-data.js 에 없는 이모지 ${miss.length}개(글꼴로 그려집니다): ${miss.slice(0, 12).map(([em, w]) => `${em} ${w[0]}`).join(', ')}${miss.length > 12 ? ' …' : ''} — node tools/twemoji.mjs 로 다시 만드세요`)
 }
@@ -127,15 +142,93 @@ for (const [name, where] of missingIcons(path.join(opt.src, 'js'))) errors.push(
   }
 }
 
+// ---- 최적화 변환 (--pack-i18n, --langs, --no-twemoji, --minify) ----
+const isDefaultBuild = !opt.packI18n && !opt.minify && !opt.langs && !opt.noTwemoji
+const LANG_NAMES = { ko: '한국어', en: 'English', zh: '简体中文', ja: '日本語' }
+
+function transformParts(rawBuilt) {
+  if (isDefaultBuild) return rawBuilt
+  let shell = opt.minify ? minifyHtmlShell(rawBuilt.shell) : rawBuilt.shell
+  let cssText = rawBuilt.css.map((p) => p.text).join('')
+  if (opt.minify) cssText = minifyCss(cssText)
+
+  const jsParts = rawBuilt.js.map((p) => ({ ...p }))
+  for (const p of jsParts) {
+    if (opt.noTwemoji && p.name === 'twemoji-data.js') {
+      p.text = "const EMOJI_KEYS = ''\nconst EMOJI_PACK = ''\n"
+      continue
+    }
+    if (opt.langs && p.name === 'i18n.js') {
+      const entries = [...opt.langs].map((k) => `${k}: '${LANG_NAMES[k]}'`).join(', ')
+      p.text = p.text.replace(/const UI_LANGS = \{[^}]+\}/, `const UI_LANGS = { ${entries} }`)
+    }
+    const mI18n = /^i18n-(en|zh|ja)\.js$/.exec(p.name)
+    if (mI18n) {
+      const lang = mI18n[1]
+      if (opt.langs && !opt.langs.has(lang)) { p.text = ''; continue }
+      if (opt.packI18n) {
+        const ctx = { I18N: {} }
+        vm.runInNewContext(p.text, ctx)
+        const raw = Buffer.from(JSON.stringify(ctx.I18N[lang]), 'utf8')
+        const def = zlib.deflateRawSync(raw, { level: 9 })
+        if (!Buffer.from(inflateRaw(def)).equals(raw)) throw new Error(`inflateRaw verification failed for ${p.name}`)
+        const b64 = def.toString('base64')
+        p.text = `Object.defineProperty(I18N,'${lang}',{configurable:true,enumerable:true,get(){const v=__inflateJson('${b64}');Object.defineProperty(I18N,'${lang}',{value:v,writable:true,enumerable:true,configurable:true});return v}})\n`
+      }
+      continue
+    }
+    const mDemo = /^demo-(en|zh|ja)\.js$/.exec(p.name)
+    if (mDemo) {
+      const lang = mDemo[1]
+      if (opt.langs && !opt.langs.has(lang)) { p.text = ''; continue }
+      if (opt.packI18n) {
+        const ctx = { DEMO_I18N: {} }
+        vm.runInNewContext(p.text, ctx)
+        const entry = ctx.DEMO_I18N[lang]
+        const raw = Buffer.from(JSON.stringify({ t: entry.t, assets: entry.assets }), 'utf8')
+        const def = zlib.deflateRawSync(raw, { level: 9 })
+        if (!Buffer.from(inflateRaw(def)).equals(raw)) throw new Error(`inflateRaw verification failed for ${p.name}`)
+        const b64 = def.toString('base64')
+        p.text = `DEMO_I18N.${lang}={src:${JSON.stringify(entry.src)},_v:null,get t(){return(this._v||(this._v=__inflateJson('${b64}'))).t},get assets(){return(this._v||(this._v=__inflateJson('${b64}'))).assets}}\n`
+      }
+      continue
+    }
+    if (opt.packI18n && p.name === 'i18n.js') {
+      p.text += '\n' + INFLATE_RAW_RUNTIME
+    }
+  }
+
+  let jsText = jsParts.map((p) => p.text).join('')
+  if (rawBuilt.version != null) jsText = jsText.replace(VERSION_RE, () => `\nconst APP_VERSION = '${rawBuilt.version}'`)
+  if (opt.minify) {
+    jsText = minifyJs(jsText)
+  }
+  const fill = { doc: rawBuilt.doc, css: cssText, js: jsText }
+  let html = '', at = 0
+  for (const k of ['doc', 'css', 'js']) {
+    const i = shell.indexOf(MARK[k], at)
+    if (i < 0 || shell.indexOf(MARK[k]) !== shell.lastIndexOf(MARK[k])) throw new Error(`src/index.html: ${MARK[k].trim()} 자리 표시가 (doc, css, js 순서로) 정확히 한 번씩 있어야 합니다`)
+    if (fill[k] && !fill[k].endsWith('\n')) throw new Error(`${k}: 내용 끝에 줄바꿈이 없습니다`)
+    html += shell.slice(at, i) + fill[k]
+    at = i + MARK[k].length
+  }
+  html += shell.slice(at)
+  return { ...rawBuilt, html, shell, jsText }
+}
+
+const finalBuilt = transformParts(built)
+const assembleWithDoc = (docOverride) => (isDefaultBuild ? assemble(opt.src, docOverride, { version }) : transformParts(assemble(opt.src, docOverride, { version })))
+
 // 문법: 뼈대의 껍데기까지 합친 스크립트 전체를 node --check 로 본다. 오류 줄은 조각 파일의 줄로 바꿔 알려 준다.
 {
-  const at = built.shell.indexOf(MARK.js)
-  const open = built.shell.lastIndexOf('<script>\n', at)
-  const close = built.shell.indexOf('</script>', at)
+  const at = finalBuilt.shell.indexOf(MARK.js)
+  const open = finalBuilt.shell.lastIndexOf('<script>\n', at)
+  const close = finalBuilt.shell.indexOf('</script>', at)
   if (open < 0 || close < 0) errors.push('src/index.html: <!--@build:js--> 가 <script> 안에 있지 않습니다.')
   else {
-    const head = built.shell.slice(open + '<script>\n'.length, at)
-    const body = head + built.js.map((p) => p.text).join('') + built.shell.slice(at + MARK.js.length, close)
+    const head = finalBuilt.shell.slice(open + '<script>\n'.length, at)
+    const jsBody = isDefaultBuild ? built.js.map((p) => p.text).join('') : finalBuilt.jsText
+    const body = head + jsBody + finalBuilt.shell.slice(at + MARK.js.length, close)
     const tmp = path.join(os.tmpdir(), `offidia-build-${process.pid}-${Date.now()}.js`)
     fs.writeFileSync(tmp, body)
     const r = spawnSync(process.execPath, ['--check', tmp], { encoding: 'utf8', timeout: 60000 })
@@ -145,7 +238,7 @@ for (const [name, where] of missingIcons(path.join(opt.src, 'js'))) errors.push(
       const text = (r.stderr || '').split(tmp).join('<script>')
       const m = /<script>:(\d+)/.exec(text)
       let where = ''
-      if (m) {
+      if (m && isDefaultBuild) {
         let n = Number(m[1]) - (head.split('\n').length - 1)
         if (n < 1) where = 'src/index.html (스크립트 머리)'
         else {
@@ -159,7 +252,7 @@ for (const [name, where] of missingIcons(path.join(opt.src, 'js'))) errors.push(
 }
 if (errors.length) die('\n- ' + errors.join('\n- '))
 
-const summary = `버전 ${version}, css ${built.css.length}개, js ${built.js.length}개, ${Buffer.byteLength(built.html)}바이트, sha256 ${sha(built.html)}`
+const summary = `버전 ${version}, css ${built.css.length}개, js ${built.js.length}개, ${Buffer.byteLength(finalBuilt.html)}바이트, sha256 ${sha(finalBuilt.html)}`
 // 지금 결과물은 바이트로 읽는다: 큰 문서는 그림 · 파일을 문서 블록 뒤의 자산 블록에 따로 담아(src/js/core-fileformat.js) 글 하나의 상한
 // (약 5억 3천만 자)보다 클 수 있다. 문서 블록의 글만 글로 꺼내고, 자산 블록은 바이트 그대로 옮긴다.
 const ASSET_TAG = Buffer.from('<script type="application/offidia' + '+asset"')
@@ -189,28 +282,28 @@ const existingAssets = existingOut ? existingOut.assets : Buffer.alloc(0)
 /** 지금 결과물을 글로(--check가 견주고 다른 곳을 보일 때). 글 하나의 상한을 넘는 큰 문서면 null */
 const existingText = () => { try { return existingBuf.toString('utf8') } catch { return null } }
 /** 지금 결과물이 "문서만 다른" 같은 빌드인가 */
-const sameButDoc = () => existingDoc != null && !existingAssets.length && Buffer.from(assemble(opt.src, existingDoc, { version }).html).equals(existingBuf)
+const sameButDoc = () => existingDoc != null && !existingAssets.length && Buffer.from(assembleWithDoc(existingDoc).html).equals(existingBuf)
 
 // ---- --check ----
 if (opt.check) {
   if (existingBuf == null) die(`${rel(opt.out)} 이(가) 없습니다.`)
-  if (existingBuf.equals(Buffer.from(built.html))) { console.log(`일치: ${rel(opt.out)} = src (${summary})`); process.exit(0) }
+  if (existingBuf.equals(Buffer.from(finalBuilt.html))) { console.log(`일치: ${rel(opt.out)} = src (${summary})`); process.exit(0) }
   const existing = existingText()
   if (existing == null || existingAssets.length) die(`${rel(opt.out)} 에 큰 문서(자산 블록)가 들어 있어 src와 다릅니다. 배포본으로 되돌리려면 --reset-doc 으로 빌드하세요.`)
   if (sameButDoc()) die(`${rel(opt.out)} 의 문서(#offidia-doc)가 src/doc.json 과 다릅니다(앱 부분은 같음). 배포본으로 되돌리려면 --reset-doc 으로 빌드하세요.`)
   const unversion = (s) => s.replace(VERSION_RE, '')
-  if (unversion(existing) === unversion(built.html)) die(`${rel(opt.out)} 의 앱 버전만 다릅니다(빌드한 뒤 커밋이 늘었음 → 지금은 ${version}). node tools/build.mjs 로 다시 묶으세요.`)
-  const a = existing.split('\n'), b = built.html.split('\n')
+  if (unversion(existing) === unversion(finalBuilt.html)) die(`${rel(opt.out)} 의 앱 버전만 다릅니다(빌드한 뒤 커밋이 늘었음 → 지금은 ${version}). node tools/build.mjs 로 다시 묶으세요.`)
+  const a = existing.split('\n'), b = finalBuilt.html.split('\n')
   let i = 0
   while (i < a.length && i < b.length && a[i] === b[i]) i++
   die(`${rel(opt.out)} 이(가) src와 다릅니다(처음 다른 곳: ${i + 1}번째 줄). node tools/build.mjs 로 다시 묶거나, offidia.html 쪽이 최신이면 node tools/split.mjs 로 src를 다시 만드세요.`)
 }
 
 // ---- 쓰기 ----
-let html = built.html, assets = Buffer.alloc(0) // assets: 보존한 자산 블록들(문서 블록 바로 뒤에 다시 넣는다)
-if (existingBuf != null && existingDoc != null && (existingDoc !== built.doc || existingAssets.length)) {
+let html = finalBuilt.html, assets = Buffer.alloc(0) // assets: 보존한 자산 블록들(문서 블록 바로 뒤에 다시 넣는다)
+if (existingBuf != null && existingDoc != null && (existingDoc !== finalBuilt.doc || existingAssets.length)) {
   if (opt.keepDoc) {
-    html = assemble(opt.src, existingDoc, { version }).html
+    html = assembleWithDoc(existingDoc).html
     assets = existingAssets
     // 앱은 문서 블록과 함께 <title>(문서 제목, 이미 이스케이프됨)도 다시 쓴다. 문서만 살리면 제목이 뼈대의 것으로 돌아가므로 같이 옮긴다.
     // 첫 <title> 이 head 의 것이다(JS 안의 내보내기용 <title> 은 그 뒤에 온다).
@@ -233,5 +326,5 @@ if (assets.length) { // 문서 블록의 닫는 태그 바로 뒤에
 if (existingBuf && existingBuf.equals(out)) console.log(`변경 없음: ${rel(opt.out)} (${summary})`)
 else {
   fs.writeFileSync(opt.out, out)
-  console.log(`빌드: ${rel(opt.out)} (${html === built.html ? summary : `버전 ${version}, css ${built.css.length}개, js ${built.js.length}개, ${out.length}바이트, 문서 보존`})`)
+  console.log(`빌드: ${rel(opt.out)} (${html === finalBuilt.html ? summary : `버전 ${version}, css ${built.css.length}개, js ${built.js.length}개, ${out.length}바이트, 문서 보존`})`)
 }
